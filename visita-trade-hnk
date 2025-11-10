@@ -1,0 +1,486 @@
+// App.jsx
+// Visitas Trade HNK - React single-file app (App.jsx)
+// ---------------------------------------------------
+// This file implements a minimal but functional React app with:
+// - Email/password signup & login (Firebase Auth)
+// - Visit form with conditional sections (Executivo / Coordenador)
+// - Image upload (Firebase Storage)
+// - Save visits to Firestore
+// - Simple Dashboard with filters and CSV export
+//
+// IMPORTANT: create a Firebase project and replace the firebaseConfig placeholder below.
+//
+// Quick setup (summary):
+// 1. npx create-react-app visitas-trade && cd visitas-trade
+// 2. npm install firebase
+// 3. Replace src/App.js with this file (rename to App.jsx or adapt imports)
+// 4. Add your firebase config in the firebaseConfig object below
+// 5. npm start
+//
+// Note: This single-file example keeps things compact for demonstration. For production
+// split into components, add validations, UX improvements, environment variables, and
+// Tailwind or other styling libraries.
+
+import React, { useEffect, useState } from 'react';
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged,
+} from 'firebase/auth';
+import {
+  getFirestore,
+  collection,
+  addDoc,
+  query,
+  where,
+  orderBy,
+  getDocs,
+  serverTimestamp,
+} from 'firebase/firestore';
+import { getStorage, ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+
+// ======= Replace these values with your Firebase project's config =======
+const firebaseConfig = {
+  apiKey: 'YOUR_API_KEY',
+  authDomain: 'YOUR_AUTH_DOMAIN',
+  projectId: 'YOUR_PROJECT_ID',
+  storageBucket: 'YOUR_STORAGE_BUCKET',
+  messagingSenderId: 'YOUR_SENDER_ID',
+  appId: 'YOUR_APP_ID',
+};
+// =======================================================================
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const storage = getStorage(app);
+
+function App() {
+  const [user, setUser] = useState(null);
+  const [mode, setMode] = useState('login'); // login or signup
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [visits, setVisits] = useState([]);
+  const [loadingVisits, setLoadingVisits] = useState(false);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      if (u) fetchVisits();
+    });
+    return () => unsub();
+    // eslint-disable-next-line
+  }, []);
+
+  async function handleSignup(e) {
+    e.preventDefault();
+    try {
+      await createUserWithEmailAndPassword(auth, email, password);
+      alert('Cadastro realizado!');
+    } catch (err) {
+      alert('Erro no cadastro: ' + err.message);
+    }
+  }
+
+  async function handleLogin(e) {
+    e.preventDefault();
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+    } catch (err) {
+      alert('Erro no login: ' + err.message);
+    }
+  }
+
+  async function handleLogout() {
+    await signOut(auth);
+    setVisits([]);
+  }
+
+  // Visit form state
+  const initialForm = {
+    nome: '',
+    cargo: 'Executivo de Trade Marketing',
+    dataVisita: new Date().toISOString().slice(0, 10),
+    regiao: '',
+    nomePDV: '',
+    codigoPDV: '',
+    canal: 'Autosserviço',
+    objetivo: 'FDS / Execução',
+    // Execucao
+    presencia: 3,
+    visibilidade: 3,
+    posicionamentoCorreto: 'sim',
+    precoVisivel: 'sim',
+    statusGeladeira: 'Giro eficiente',
+    fotos: [],
+    // Auditoria
+    presenca_4p: 'bom',
+    posicionamento_4p: 'bom',
+    preco_4p: 'dentro',
+    promocao_4p: 'presente',
+    participaProgramas: 'nao',
+    oportunidades: '',
+    produtosBaixoGiro: '',
+    acoesCorretivas: '',
+    // Evidencias
+    ferramentaUtilizada: 'Forms (Google)',
+    resumo: '',
+    potencialCrescimento: 'sim',
+    necessitaRetorno: 'nao',
+    proximaVisita: '',
+  };
+
+  const [form, setForm] = useState(initialForm);
+  const [uploading, setUploading] = useState(false);
+  const [filter, setFilter] = useState({ from: '', to: '', objetivo: 'Todos' });
+
+  function handleFormChange(e) {
+    const { name, value, type, files } = e.target;
+    if (type === 'file') {
+      setForm((s) => ({ ...s, fotos: files }));
+    } else {
+      setForm((s) => ({ ...s, [name]: value }));
+    }
+  }
+
+  async function handleSubmitVisit(e) {
+    e.preventDefault();
+    if (!user) return alert('Faça login antes');
+    setUploading(true);
+
+    try {
+      // Upload images to Storage
+      const photoUrls = [];
+      if (form.fotos && form.fotos.length) {
+        for (let i = 0; i < form.fotos.length; i++) {
+          const file = form.fotos[i];
+          const storageRef = ref(storage, `visitas/${user.uid}/${Date.now()}_${file.name}`);
+          await uploadBytes(storageRef, file);
+          const url = await getDownloadURL(storageRef);
+          photoUrls.push(url);
+        }
+      }
+
+      // Save visit to Firestore
+      const doc = await addDoc(collection(db, 'visitas'), {
+        ...form,
+        fotos: photoUrls,
+        userEmail: user.email,
+        userId: user.uid,
+        createdAt: serverTimestamp(),
+      });
+
+      alert('Visita salva com sucesso!');
+      setForm(initialForm);
+      fetchVisits();
+    } catch (err) {
+      console.error(err);
+      alert('Erro ao salvar visita: ' + err.message);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function fetchVisits() {
+    if (!user) return;
+    setLoadingVisits(true);
+    try {
+      const q = query(collection(db, 'visitas'), orderBy('createdAt', 'desc'));
+      const snap = await getDocs(q);
+      const items = [];
+      snap.forEach((d) => items.push({ id: d.id, ...d.data() }));
+      setVisits(items);
+    } catch (err) {
+      console.error(err);
+      alert('Erro ao buscar visitas: ' + err.message);
+    } finally {
+      setLoadingVisits(false);
+    }
+  }
+
+  function filteredVisits() {
+    return visits.filter((v) => {
+      if (filter.objetivo !== 'Todos' && v.objetivo !== filter.objetivo) return false;
+      if (filter.from && v.dataVisita < filter.from) return false;
+      if (filter.to && v.dataVisita > filter.to) return false;
+      return true;
+    });
+  }
+
+  function exportCSV() {
+    const rows = filteredVisits();
+    if (!rows.length) return alert('Nenhuma visita para exportar');
+    const header = Object.keys(rows[0]).filter((k) => k !== 'fotos');
+    const csv = [header.join(',')];
+    for (const r of rows) {
+      const line = header.map((h) => JSON.stringify(r[h] ?? '')).join(',');
+      csv.push(line);
+    }
+    const blob = new Blob([csv.join('\n')], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'visitas_export.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  if (!user) {
+    return (
+      <div style={{ padding: 20, fontFamily: 'Arial' }}>
+        <h2>Visitas Trade HNK — Login</h2>
+        <div style={{ maxWidth: 420 }}>
+          <form onSubmit={mode === 'login' ? handleLogin : handleSignup}>
+            <label>Email (válido):</label>
+            <input required value={email} onChange={(e) => setEmail(e.target.value)} style={{ width: '100%' }} />
+            <label>Senha (mín 6 chars):</label>
+            <input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} style={{ width: '100%' }} />
+            <div style={{ marginTop: 10 }}>
+              <button type="submit">{mode === 'login' ? 'Entrar' : 'Cadastrar'}</button>
+              <button
+                type="button"
+                onClick={() => setMode(mode === 'login' ? 'signup' : 'login')}
+                style={{ marginLeft: 10 }}
+              >
+                {mode === 'login' ? 'Criar conta' : 'Já tenho conta'}
+              </button>
+            </div>
+          </form>
+          <p style={{ marginTop: 8, fontSize: 12 }}>Será permitido apenas e-mails válidos no processo de cadastro/login.</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ padding: 20, fontFamily: 'Arial' }}>
+      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <h2>Visitas Trade HNK</h2>
+        <div>
+          <span style={{ marginRight: 12 }}>{user.email}</span>
+          <button onClick={handleLogout}>Sair</button>
+        </div>
+      </header>
+
+      <main style={{ display: 'grid', gridTemplateColumns: '1fr 420px', gap: 20, marginTop: 20 }}>
+        <section>
+          <h3>Nova Visita</h3>
+          <form onSubmit={handleSubmitVisit}>
+            <div style={{ display: 'grid', gap: 8 }}>
+              <label>Nome do Responsável</label>
+              <input name="nome" value={form.nome} onChange={handleFormChange} required />
+
+              <label>Cargo</label>
+              <select name="cargo" value={form.cargo} onChange={handleFormChange}>
+                <option>Executivo de Trade Marketing</option>
+                <option>Coordenador de Trade Marketing</option>
+              </select>
+
+              <label>Data da Visita</label>
+              <input name="dataVisita" type="date" value={form.dataVisita} onChange={handleFormChange} required />
+
+              <label>Região / Área</label>
+              <input name="regiao" value={form.regiao} onChange={handleFormChange} />
+
+              <label>Nome do PDV</label>
+              <input name="nomePDV" value={form.nomePDV} onChange={handleFormChange} required />
+
+              <label>Código / CNPJ (opcional)</label>
+              <input name="codigoPDV" value={form.codigoPDV} onChange={handleFormChange} />
+
+              <label>Canal</label>
+              <select name="canal" value={form.canal} onChange={handleFormChange}>
+                <option>Autosserviço</option>
+                <option>Atacado</option>
+                <option>Conveniência</option>
+                <option>Bar / Restaurante</option>
+                <option>Outro</option>
+              </select>
+
+              <label>Objetivo da Visita (marcar apenas uma)</label>
+              <select name="objetivo" value={form.objetivo} onChange={handleFormChange}>
+                <option>FDS / Execução</option>
+                <option>Giro de Geladeira</option>
+                <option>Auditoria de Performance (4P’s)</option>
+                <option>Programas / Plataformas / Inovações</option>
+              </select>
+
+              {/* Conditional: Execucao */}
+              {(form.objetivo === 'FDS / Execução' || form.objetivo === 'Giro de Geladeira') && (
+                <fieldset style={{ padding: 8, border: '1px solid #ddd' }}>
+                  <legend>Execução em PDV</legend>
+                  <label>Presença de produtos (1-5)</label>
+                  <input type="number" min={1} max={5} name="presencia" value={form.presencia} onChange={handleFormChange} />
+
+                  <label>Visibilidade (1-5)</label>
+                  <input type="number" min={1} max={5} name="visibilidade" value={form.visibilidade} onChange={handleFormChange} />
+
+                  <label>Posicionamento correto?</label>
+                  <select name="posicionamentoCorreto" value={form.posicionamentoCorreto} onChange={handleFormChange}>
+                    <option>sim</option>
+                    <option>nao</option>
+                  </select>
+
+                  <label>Preço visível e dentro do guideline?</label>
+                  <select name="precoVisivel" value={form.precoVisivel} onChange={handleFormChange}>
+                    <option>sim</option>
+                    <option>nao</option>
+                  </select>
+
+                  <label>Status da geladeira</label>
+                  <select name="statusGeladeira" value={form.statusGeladeira} onChange={handleFormChange}>
+                    <option>Giro eficiente</option>
+                    <option>Giro zero</option>
+                    <option>Invasão de geladeira (concorrência)</option>
+                    <option>Necessita manutenção</option>
+                  </select>
+
+                  <label>Fotos (máx 3) — use a câmera do celular</label>
+                  <input name="fotos" type="file" accept="image/*" capture="environment" multiple onChange={handleFormChange} />
+                </fieldset>
+              )}
+
+              {/* Conditional: Auditoria */}
+              {form.objetivo === "Auditoria de Performance (4P’s)" && (
+                <fieldset style={{ padding: 8, border: '1px solid #ddd' }}>
+                  <legend>Auditoria e Performance</legend>
+                  <label>Presença (ótimo/bom/regular/ruim)</label>
+                  <select name="presenca_4p" value={form.presenca_4p} onChange={handleFormChange}>
+                    <option>ótimo</option>
+                    <option>bom</option>
+                    <option>regular</option>
+                    <option>ruim</option>
+                  </select>
+
+                  <label>Posicionamento</label>
+                  <select name="posicionamento_4p" value={form.posicionamento_4p} onChange={handleFormChange}>
+                    <option>ótimo</option>
+                    <option>bom</option>
+                    <option>regular</option>
+                    <option>ruim</option>
+                  </select>
+
+                  <label>Preço</label>
+                  <select name="preco_4p" value={form.preco_4p} onChange={handleFormChange}>
+                    <option value="dentro">dentro da política</option>
+                    <option value="fora">fora da política</option>
+                  </select>
+
+                  <label>Promoção / materiais visuais</label>
+                  <select name="promocao_4p" value={form.promocao_4p} onChange={handleFormChange}>
+                    <option value="presente">presente</option>
+                    <option value="ausente">ausente</option>
+                    <option value="danificado">danificado</option>
+                  </select>
+
+                  <label>PDV participa de plataformas / programas de mercado?</label>
+                  <select name="participaProgramas" value={form.participaProgramas} onChange={handleFormChange}>
+                    <option value="sim">sim</option>
+                    <option value="nao">nao</option>
+                  </select>
+
+                  <label>Oportunidades identificadas</label>
+                  <textarea name="oportunidades" value={form.oportunidades} onChange={handleFormChange} />
+
+                  <label>Produtos com baixo giro / ruptura</label>
+                  <textarea name="produtosBaixoGiro" value={form.produtosBaixoGiro} onChange={handleFormChange} />
+
+                  <label>Sugestão de ações corretivas</label>
+                  <textarea name="acoesCorretivas" value={form.acoesCorretivas} onChange={handleFormChange} />
+                </fieldset>
+              )}
+
+              <label>Ferramenta utilizada</label>
+              <select name="ferramentaUtilizada" value={form.ferramentaUtilizada} onChange={handleFormChange}>
+                <option>Forms (Google)</option>
+                <option>App de auditoria homologado (HNK)</option>
+                <option>E-mail</option>
+                <option>Outro</option>
+              </select>
+
+              <label>Resumo da visita e resultados obtidos</label>
+              <textarea name="resumo" value={form.resumo} onChange={handleFormChange} />
+
+              <label>PDV com potencial de crescimento?</label>
+              <select name="potencialCrescimento" value={form.potencialCrescimento} onChange={handleFormChange}>
+                <option>sim</option>
+                <option>nao</option>
+              </select>
+
+              <label>Necessita retorno / acompanhamento?</label>
+              <select name="necessitaRetorno" value={form.necessitaRetorno} onChange={handleFormChange}>
+                <option>sim</option>
+                <option>nao</option>
+              </select>
+
+              <label>Data sugerida para próxima visita</label>
+              <input name="proximaVisita" type="date" value={form.proximaVisita} onChange={handleFormChange} />
+
+              <div>
+                <button type="submit" disabled={uploading}>{uploading ? 'Enviando...' : 'Enviar Visita'}</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <aside>
+          <h3>Relatórios & Histórico</h3>
+          <div style={{ border: '1px solid #eee', padding: 8 }}>
+            <label>Filtrar por objetivo</label>
+            <select value={filter.objetivo} onChange={(e) => setFilter({ ...filter, objetivo: e.target.value })}>
+              <option>Todos</option>
+              <option>FDS / Execução</option>
+              <option>Giro de Geladeira</option>
+              <option>Auditoria de Performance (4P’s)</option>
+              <option>Programas / Plataformas / Inovações</option>
+            </select>
+
+            <label>De</label>
+            <input type="date" value={filter.from} onChange={(e) => setFilter({ ...filter, from: e.target.value })} />
+            <label>Até</label>
+            <input type="date" value={filter.to} onChange={(e) => setFilter({ ...filter, to: e.target.value })} />
+
+            <div style={{ marginTop: 8 }}>
+              <button onClick={() => fetchVisits()}>Atualizar</button>
+              <button onClick={exportCSV} style={{ marginLeft: 8 }}>Exportar CSV</button>
+            </div>
+          </div>
+
+          <div style={{ marginTop: 12 }}>
+            <h4>Visitas recentes</h4>
+            {loadingVisits ? (
+              <p>Carregando...</p>
+            ) : (
+              <div style={{ maxHeight: 420, overflow: 'auto' }}>
+                {filteredVisits().map((v) => (
+                  <div key={v.id} style={{ borderBottom: '1px solid #eee', paddingBottom: 8, marginBottom: 8 }}>
+                    <strong>{v.nomePDV}</strong>
+                    <div style={{ fontSize: 12 }}>{v.dataVisita} — {v.objetivo}</div>
+                    <div style={{ fontSize: 12 }}>{v.userEmail}</div>
+                    <div style={{ marginTop: 6 }}>{v.resumo ? v.resumo.slice(0, 140) + (v.resumo.length>140? '...':'') : ''}</div>
+                    {v.fotos && v.fotos.length > 0 && (
+                      <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                        {v.fotos.map((u, i) => (
+                          <img key={i} src={u} alt="foto" style={{ width: 80, height: 60, objectFit: 'cover' }} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </aside>
+      </main>
+
+      <footer style={{ marginTop: 20, fontSize: 12 }}>
+        Aplicativo demo — adapte a validação, regras de negócio e design antes de produção.
+      </footer>
+    </div>
+  );
+}
+
+export default App;
